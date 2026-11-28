@@ -88,7 +88,7 @@ extension NATSClient {
 
             if case .connecting = phase, !Task.isCancelled, !Task.isShuttingDownGracefully {
                 phase = .connected(generation, connection)
-                logger?.info("NATSClient connected to \(configuration.url)")
+                logger?.info("NATSClient connected")
                 await waitForShutdown(generation: generation)
             } else {
                 phase = .closing(generation, nil)
@@ -171,6 +171,25 @@ extension NATSClient {
             return connection
         }
 
+        func isConnectionReady() async throws -> Bool {
+            switch phase {
+            case .idle, .connecting:
+                return false
+            case .closing, .closed:
+                throw NATSConnectionReadinessError.closed
+            case .failed(let error):
+                throw error
+            case .connected(let generation, let connection):
+                let readiness = await connection.readiness()
+                guard case .connected(generation, _) = phase else { return false }
+                switch readiness {
+                case .connected: return true
+                case .waiting: return false
+                case .closed: throw NATSConnectionReadinessError.closed
+                }
+            }
+        }
+
         func subscribe(subject: String, id: UInt) async {
             guard SubscriptionRegistry.shared.contains(id) else { return }
             guard case .connected(let generation, let connection) = phase else {
@@ -197,6 +216,61 @@ extension NATSClient {
                 subscriptions.removeValue(forKey: id)
                 SubscriptionRegistry.shared.finish(id)
                 logger?.debug("Failed to subscribe to subject \(subject): \(error)")
+            }
+        }
+
+        func subscribe(
+            subject: String,
+            queueGroup: String?,
+            id: UInt,
+            readinessTimeout: Int32,
+            deliveryState: SubscriptionDeliveryState
+        ) async throws {
+            try Task.checkCancellation()
+            guard SubscriptionRegistry.shared.contains(id) else { throw CancellationError() }
+            guard case .connected(let generation, let connection) = phase else {
+                throw NATSError.connectionFailed("Not connected")
+            }
+
+            subscriptions[id] = .registering
+            var registeredSubscription: NativeSubscription?
+            do {
+                let subscription = try await connection.subscribe(subject: subject, queueGroup: queueGroup, id: id)
+                registeredSubscription = subscription
+                try Task.checkCancellation()
+                if let failure = deliveryState.failure { throw failure }
+                guard case .connected(let currentGeneration, _) = phase,
+                      currentGeneration == generation,
+                      subscriptions[id] != nil,
+                      SubscriptionRegistry.shared.contains(id) else {
+                    throw NATSError.connectionFailed("Client closed while subscribing")
+                }
+
+                subscriptions[id] = .registered(subscription)
+                if let failure = deliveryState.failure { throw failure }
+
+                let flushResult = await connection.flush(timeout: readinessTimeout)
+                try Task.checkCancellation()
+                if let failure = deliveryState.failure { throw failure }
+                try flushResult.get()
+                guard case .connected(let currentGeneration, _) = phase,
+                      currentGeneration == generation,
+                      subscriptions[id] != nil,
+                      SubscriptionRegistry.shared.contains(id) else {
+                    throw NATSError.connectionFailed("Client closed while subscribing")
+                }
+
+                logger?.info("Subscribed to subject: \(subject)")
+            } catch {
+                subscriptions.removeValue(forKey: id)
+                let surfacedError = deliveryState.failure ?? error
+                SubscriptionRegistry.shared.finish(id)
+                if let registeredSubscription,
+                   case .connected(let activeGeneration, _) = phase,
+                   activeGeneration == generation {
+                    await registeredSubscription.unsubscribe()
+                }
+                throw surfacedError
             }
         }
 

@@ -22,3 +22,9 @@ public enum NATSRequestError: Error, Equatable {
     /// The message supplied when responding has no reply subject.
     case missingReplySubject
 }
+
+/// Errors raised by bounded Core NATS subscriptions.
+public enum NATSSubscriptionError: Error, Sendable, Equatable {
+    /// The subscriber did not consume messages quickly enough to stay within its configured buffer.
+    case slowConsumer(bufferSize: Int)
+}

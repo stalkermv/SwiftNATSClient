@@ -15,6 +15,26 @@ struct IntegrationTests {
     }
 
     @Test
+    func testTokenAuthentication() async throws {
+        let token = UUID().uuidString
+        try await NATSTestServer.withRunningServer(authorization: .token(token)) { server in
+            let rejected = NATSClient(configuration: .init(url: server.clientURL.absoluteString, auth: .token("wrong")))
+            await #expect(throws: NATSError.self) {
+                try await withDeadline("reject an invalid NATS token") { try await rejected.run() }
+            }
+
+            let client = NATSClient(configuration: .init(url: server.clientURL.absoluteString, auth: .token(token)))
+            try await withThrowingTaskGroup(of: Void.self) { tasks in
+                tasks.addTask { try await client.run() }
+                try await client.waitUntilConnected()
+                await client.shutdown()
+                try await tasks.waitForAll()
+            }
+            #expect(await client.connectionState == .closed)
+        }
+    }
+
+    @Test
     func testNATSClientPublishSubscribe() async throws {
         try await withClient { client, server in
             let subject = "test.natsclient.pubsub.\(UUID().uuidString)"
@@ -29,7 +49,17 @@ struct IntegrationTests {
             let subject = "test.natsclient.reconnect.\(UUID().uuidString)"
             let messages = client.subscribe(subject: subject)
             try await server.waitForSubscription(to: subject)
+            try await server.stop()
+            try await waitFor("observe readiness timing out during native reconnect") {
+                do {
+                    try await client.waitUntilConnected(timeout: 0.05)
+                    return false
+                } catch NATSConnectionReadinessError.timeout {
+                    return true
+                }
+            }
             try await server.restart()
+            try await client.waitUntilConnected()
             try await expectRoundTrip(on: client, through: server, subject: subject, messages: messages)
         }
     }
@@ -109,13 +139,7 @@ struct IntegrationTests {
             try await withThrowingTaskGroup(of: Void.self) { tasks in
                 tasks.addTask { try await serviceGroup.run() }
 
-                try await waitFor("connect to the NATS test server") {
-                    let state = await client.connectionState
-                    if state == .failed || state == .closed {
-                        throw IntegrationTestError.clientConnectionFailed
-                    }
-                    return state == .connected
-                }
+                try await client.waitUntilConnected()
 
                 try await body(client, server)
 

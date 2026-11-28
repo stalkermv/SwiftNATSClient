@@ -12,30 +12,43 @@ actor NATSTestServer {
     static let user = "app"
     static let password = "app"
 
+    enum TLS: Sendable {
+        case server
+        case requireClientCertificate
+    }
+
     enum Authorization: Sendable {
         case userPassword
         case anonymous
+        case token(String)
         case nkey(String)
     }
 
     nonisolated let clientURL: URL
     private let clientPort: Int
     private let authorization: Authorization
+    private let tls: TLS?
     private var broker: Broker?
 
-    private init(broker: Broker, authorization: Authorization) {
+    private init(broker: Broker, authorization: Authorization, tls: TLS?) {
         self.clientURL = broker.clientURL
         self.clientPort = broker.clientPort
         self.authorization = authorization
+        self.tls = tls
         self.broker = broker
     }
 
     static func withRunningServer(
         authorization: Authorization = .userPassword,
+        tls: TLS? = nil,
         isolation: isolated (any Actor)? = #isolation,
         _ body: (NATSTestServer) async throws -> Void
     ) async throws {
-        let server = Self(broker: try await launch(authorization: authorization), authorization: authorization)
+        let server = Self(
+            broker: try await launch(authorization: authorization, tls: tls),
+            authorization: authorization,
+            tls: tls
+        )
         do {
             try await body(server)
         } catch {
@@ -47,7 +60,7 @@ actor NATSTestServer {
 
     func restart() async throws {
         try await stop()
-        broker = try await Self.launch(port: clientPort, authorization: authorization)
+        broker = try await Self.launch(port: clientPort, authorization: authorization, tls: tls)
     }
 
     func waitForSubscription(to subject: String) async throws {
@@ -93,7 +106,7 @@ actor NATSTestServer {
         return broker.process
     }
 
-    private static func launch(port: Int = -1, authorization: Authorization) async throws -> Broker {
+    private static func launch(port: Int = -1, authorization: Authorization, tls: TLS?) async throws -> Broker {
         let fileManager = FileManager.default
         let directory = fileManager.temporaryDirectory.appendingPathComponent("nats-test-\(UUID())")
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -120,6 +133,8 @@ actor NATSTestServer {
             arguments += ["--user", user, "--pass", password]
         case .anonymous:
             break
+        case .token(let token):
+            arguments += ["--auth", token]
         case .nkey(let publicIdentifier):
             let config = directory.appendingPathComponent("nats.conf")
             let encodedIdentifier = String(decoding: try JSONEncoder().encode(publicIdentifier), as: UTF8.self)
@@ -127,6 +142,16 @@ actor NATSTestServer {
                 to: config, atomically: true, encoding: .utf8
             )
             arguments += ["-c", config.path]
+        }
+        if let tls {
+            arguments += [
+                "--tls",
+                "--tlscert", TLSFixtures.serverCertificate,
+                "--tlskey", TLSFixtures.serverPrivateKey,
+            ]
+            if case .requireClientCertificate = tls {
+                arguments += ["--tlsverify", "--tlscacert", TLSFixtures.caCertificate]
+            }
         }
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
