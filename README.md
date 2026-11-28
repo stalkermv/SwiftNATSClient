@@ -31,6 +31,8 @@ Finally, add `import NATS` to your source code.
 
 ### Connect, Publish, Subscribe
 
+Once you start `run()` or the `ServiceGroup`, call `try await client.waitUntilConnected()` before publishing. You can also use this method during a reconnect to wait for a usable connection. It throws if the timeout expires, the client closes, or the connection attempt fails.
+
 ```swift
 import NATS
 import ServiceLifecycle

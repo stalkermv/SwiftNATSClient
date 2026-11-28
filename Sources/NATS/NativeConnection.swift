@@ -6,6 +6,12 @@ import NATSCore
 // While work is in flight its closure retains this wrapper. nats.c serializes
 // operations on a connected handle, including close versus a blocking request.
 final class NativeConnection: @unchecked Sendable {
+    enum Readiness: Sendable {
+        case connected
+        case waiting
+        case closed
+    }
+
     private static let connectQueue = DispatchQueue(label: "SwiftNATSClient.connect", attributes: .concurrent)
     private static let requestQueue = DispatchQueue(label: "SwiftNATSClient.request", attributes: .concurrent)
     private let controlQueue = DispatchQueue(label: "SwiftNATSClient.connection")
@@ -59,6 +65,13 @@ final class NativeConnection: @unchecked Sendable {
 
     func close() async {
         await controlQueue.submit { self.handle.close() }
+    }
+
+    func readiness() async -> Readiness {
+        await Self.requestQueue.submit {
+            if self.handle.isClosed { return .closed }
+            return self.handle.isConnected ? .connected : .waiting
+        }
     }
 
     func drain() async throws {

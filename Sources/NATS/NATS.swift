@@ -3,6 +3,12 @@ import Logging
 import NATSCore
 import ServiceLifecycle
 
+public enum NATSConnectionReadinessError: Error, Sendable, Equatable {
+    case invalidTimeout
+    case timeout
+    case closed
+}
+
 /// Errors reported by Core NATS request/reply operations.
 public typealias NATSRequestError = NATSCore.NATSRequestError
 
@@ -38,6 +44,27 @@ public final class NATSClient: Service, Sendable {
 
     public func shutdown() async {
         await triggerGracefulShutdown()
+    }
+
+    /// Waits for the native connection to be ready while `run()` starts or reconnects.
+    /// The positive timeout is in seconds and rounds up to whole milliseconds.
+    /// Startup errors are propagated to the caller.
+    public func waitUntilConnected(timeout: TimeInterval = 5.0) async throws {
+        guard let milliseconds = Int32(exactly: (timeout * 1_000).rounded(.up)), milliseconds > 0 else {
+            throw NATSConnectionReadinessError.invalidTimeout
+        }
+
+        let clock = ContinuousClock()
+        let deadline = clock.now + .milliseconds(Int64(milliseconds))
+        while clock.now < deadline {
+            try Task.checkCancellation()
+            let ready = try await lifecycle.isConnectionReady()
+            try Task.checkCancellation()
+            if ready && clock.now <= deadline { return }
+            try await clock.sleep(until: min(deadline, clock.now + .milliseconds(10)))
+        }
+        try Task.checkCancellation()
+        throw NATSConnectionReadinessError.timeout
     }
 
     public func publish(subject: String, data: Data) async throws {

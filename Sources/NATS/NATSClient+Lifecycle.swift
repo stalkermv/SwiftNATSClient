@@ -171,6 +171,25 @@ extension NATSClient {
             return connection
         }
 
+        func isConnectionReady() async throws -> Bool {
+            switch phase {
+            case .idle, .connecting:
+                return false
+            case .closing, .closed:
+                throw NATSConnectionReadinessError.closed
+            case .failed(let error):
+                throw error
+            case .connected(let generation, let connection):
+                let readiness = await connection.readiness()
+                guard case .connected(generation, _) = phase else { return false }
+                switch readiness {
+                case .connected: return true
+                case .waiting: return false
+                case .closed: throw NATSConnectionReadinessError.closed
+                }
+            }
+        }
+
         func subscribe(subject: String, id: UInt) async {
             guard SubscriptionRegistry.shared.contains(id) else { return }
             guard case .connected(let generation, let connection) = phase else {

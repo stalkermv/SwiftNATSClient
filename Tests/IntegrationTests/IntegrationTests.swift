@@ -29,7 +29,17 @@ struct IntegrationTests {
             let subject = "test.natsclient.reconnect.\(UUID().uuidString)"
             let messages = client.subscribe(subject: subject)
             try await server.waitForSubscription(to: subject)
+            try await server.stop()
+            try await waitFor("observe readiness timing out during native reconnect") {
+                do {
+                    try await client.waitUntilConnected(timeout: 0.05)
+                    return false
+                } catch NATSConnectionReadinessError.timeout {
+                    return true
+                }
+            }
             try await server.restart()
+            try await client.waitUntilConnected()
             try await expectRoundTrip(on: client, through: server, subject: subject, messages: messages)
         }
     }
@@ -109,13 +119,7 @@ struct IntegrationTests {
             try await withThrowingTaskGroup(of: Void.self) { tasks in
                 tasks.addTask { try await serviceGroup.run() }
 
-                try await waitFor("connect to the NATS test server") {
-                    let state = await client.connectionState
-                    if state == .failed || state == .closed {
-                        throw IntegrationTestError.clientConnectionFailed
-                    }
-                    return state == .connected
-                }
+                try await client.waitUntilConnected()
 
                 try await body(client, server)
 

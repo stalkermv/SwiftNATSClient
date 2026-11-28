@@ -4,6 +4,31 @@ import NATSCore
 import NATS
 
 struct NATSTests {
+    @Test
+    func readinessTimesOutIfRunDoesNotStart() async {
+        let client = NATSClient(configuration: .init())
+        await #expect(throws: NATSConnectionReadinessError.timeout) {
+            try await client.waitUntilConnected(timeout: 0.02)
+        }
+    }
+
+    @Test
+    func readinessObservesCancellation() async {
+        let client = NATSClient(configuration: .init())
+        let waiter = Task { try await client.waitUntilConnected() }
+        waiter.cancel()
+        await #expect(throws: CancellationError.self) { try await waiter.value }
+    }
+
+    @Test
+    func readinessReportsAClosedClient() async {
+        let client = NATSClient(configuration: .init())
+        await client.shutdown()
+        await #expect(throws: NATSConnectionReadinessError.closed) {
+            try await client.waitUntilConnected()
+        }
+    }
+
     @Test(arguments: [0.0, -1.0, Double.nan, Double.infinity, Double(Int32.max) / 1_000 + 1])
     func rejectsInvalidFlushTimeout(seconds: TimeInterval) async {
         let client = NATSClient(configuration: .init())
