@@ -45,7 +45,7 @@ public struct NATSClientConfiguration: Sendable {
     /// Delay in seconds between reconnect attempts. When reconnect is enabled, `run()` rejects invalid delays.
     public let reconnectWait: TimeInterval
     public let auth: NATSAuthMode
-    /// Explicit TLS configuration. When `nil`, the client preserves its existing non-TLS behavior.
+    /// Explicit TLS configuration. When `nil`, the native client selects TLS based on the server URLs.
     public let tls: NATSTLSConfiguration?
     /// Graceful drain deadline in seconds. It must be positive and fit in Int32 milliseconds.
     public let drainTimeout: TimeInterval

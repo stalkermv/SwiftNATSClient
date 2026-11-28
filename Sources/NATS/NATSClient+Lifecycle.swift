@@ -88,7 +88,7 @@ extension NATSClient {
 
             if case .connecting = phase, !Task.isCancelled, !Task.isShuttingDownGracefully {
                 phase = .connected(generation, connection)
-                logger?.info("NATSClient connected to \(configuration.url)")
+                logger?.info("NATSClient connected")
                 await waitForShutdown(generation: generation)
             } else {
                 phase = .closing(generation, nil)

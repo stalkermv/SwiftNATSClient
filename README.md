@@ -1,10 +1,8 @@
-# ⚠️ Disclaimer
-
-**This project is in an early stage of development and is not ready for production use. APIs and behavior may change without notice. Use at your own risk.**
-
 # Swift NATS Client
 
 The Swift NATS Client library provides a modern, idiomatic, async/await-based API for [NATS](https://nats.io) messaging, inspired by swift-kafka-client and leveraging [Swift's concurrency features](https://docs.swift.org/swift-book/LanguageGuide/Concurrency.html). This package wraps the native [CNATS](https://github.com/nats-io/nats.c) C library.
+
+The Core NATS beta uses Swift 6.4.1 and declares macOS 13 as its minimum macOS deployment target. CI covers Ubuntu 24.04 and arm64 macOS with Xcode 27. Public APIs can change before 1.0.
 
 ## Adding SwiftNATSClient as a Dependency
 
@@ -26,47 +24,33 @@ Finally, add `import NATS` to your source code.
 
 ## Usage
 
-`NATSClient` should be used within a [`Swift Service Lifecycle`](https://github.com/swift-server/swift-service-lifecycle)
-[`ServiceGroup`](https://swiftpackageindex.com/swift-server/swift-service-lifecycle/main/documentation/servicelifecycle/servicegroup) for proper startup and shutdown handling. `NATSClient` implements the [`Service`](https://swiftpackageindex.com/swift-server/swift-service-lifecycle/main/documentation/servicelifecycle/service) protocol.
+You can run the client in a structured task or add it to a Swift Service Lifecycle `ServiceGroup`. [ServiceGroup documentation](https://swiftpackageindex.com/swift-server/swift-service-lifecycle/main/documentation/servicelifecycle/servicegroup)
 
 ### Connect, Publish, Subscribe
 
-Once you start `run()` or the `ServiceGroup`, call `try await client.waitUntilConnected()` before publishing. You can also use this method during a reconnect to wait for a usable connection. It throws if the timeout expires, the client closes, or the connection attempt fails.
+Start `run()` or the `ServiceGroup`, then call `waitUntilConnected()` to wait for a usable connection. The method also waits during native reconnects. It throws when the timeout expires, the client closes, or the connection attempt fails.
 
 ```swift
+import Foundation
 import NATS
-import ServiceLifecycle
-import Logging
 
-let logger = Logger(label: "NATSClientDemo")
-let client = NATSClient(
-    configuration: .init(auth: .userPassword(user: "app", password: "app")),
-    logger: logger
-)
-let group = ServiceGroup(configuration: .init(services: [client], logger: logger))
+let client = NATSClient(configuration: .init())
 
-await withThrowingTaskGroup(of: Void.self) { group in
-    // Run ServiceGroup
-    group.addTask {
-        try await group.run()
+try await withThrowingTaskGroup(of: Void.self) { tasks in
+    tasks.addTask { try await client.run() }
+    try await client.waitUntilConnected()
+
+    let subject = "demo.subject"
+    let messages = try await client.subscribe(subject: subject, queueGroup: nil, bufferSize: 32)
+    try await client.publish(subject: subject, data: Data("hello NATS".utf8))
+
+    for try await message in messages {
+        print(message.string ?? "")
+        break
     }
-    // Publisher/Subscriber logic
-    group.addTask {
-        let subject = "demo.subject"
-        let data = "hello NATS".data(using: .utf8)!
-        let stream = client.subscribe(subject: subject)
-        let subTask = Task {
-            for await msg in stream {
-                print("Received message on \(msg.subject): \(String(data: msg.data, encoding: .utf8) ?? "nil")")
-                break
-            }
-        }
-        try await client.publish(subject: subject, data: data)
-        subTask.cancel()
-    }
-    try await group.next()
-    try await group.next()
-    await group.triggerGracefulShutdown()
+
+    await client.shutdown()
+    try await tasks.waitForAll()
 }
 ```
 
@@ -87,9 +71,35 @@ let config = NATSClientConfiguration(auth: .jwtCredsFile(file: "/path/to/user.cr
 
 For a standalone NKey user seed, use `.nkey(seed:)`.
 
+### TLS
+
+Supply `tls` to require TLS and configure trusted CA certificates. For mutual TLS, provide the PEM client certificate chain and private key together. Server certificate and hostname verification are enabled.
+
+```swift
+let config = NATSClientConfiguration(
+    url: "tls://broker.example:4222",
+    tls: .init(
+        caFile: "/path/to/ca.pem",
+        clientCertificateFile: "/path/to/client.pem",
+        clientPrivateKeyFile: "/path/to/client-key.pem"
+    )
+)
+```
+
 ### Request, reply, and headers
 
 Supply `[String: [String]]` headers when publishing or requesting. Incoming messages expose their headers and the optional `replyTo` subject. A responder can use that subject through `respond(to:data:headers:)`.
+
+Start the responder and confirm its subscription before sending requests.
+
+```swift
+let requests = try await client.subscribe(subject: "service.echo", queueGroup: "echo-workers")
+for try await request in requests {
+    try await client.respond(to: request, data: request.data, headers: request.headers)
+}
+```
+
+From a requester, await the first response.
 
 ```swift
 let reply = try await client.request(
@@ -98,10 +108,6 @@ let reply = try await client.request(
     headers: ["Trace-ID": ["example"]],
     timeout: 2
 )
-
-for await request in client.subscribe(subject: "service.echo") {
-    try await client.respond(to: request, data: request.data, headers: request.headers)
-}
 ```
 
 `NATSRequestError.noResponders` indicates that the server found no subscriber for the request. `NATSRequestError.timeout` means no reply arrived before the deadline.
