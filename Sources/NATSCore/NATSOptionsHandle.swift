@@ -26,6 +26,48 @@ public final class NATSOptionsHandle {
         natsOptions_SetURL(ptr, url)
     }
 
+    /// Enables TLS and optionally configures trusted CA and client certificate files.
+    /// Hostname verification remains enabled by the native client defaults.
+    ///
+    /// - Parameters:
+    ///   - caFile: PEM file containing additional trusted CA certificates. When omitted, the native TLS defaults are used.
+    ///   - clientCertificateFile: PEM client certificate chain, which must be supplied with `clientPrivateKeyFile`.
+    ///   - clientPrivateKeyFile: PEM client private key, which must be supplied with `clientCertificateFile`.
+    /// - Throws: `NATSError.connectionFailed` when a client certificate pair is incomplete or a native TLS option fails.
+    public func setTLS(
+        caFile: String? = nil,
+        clientCertificateFile: String? = nil,
+        clientPrivateKeyFile: String? = nil
+    ) throws {
+        guard (clientCertificateFile == nil) == (clientPrivateKeyFile == nil) else {
+            throw NATSError.connectionFailed("A TLS client certificate and private key must be provided together")
+        }
+
+        for path in [caFile, clientCertificateFile, clientPrivateKeyFile].compactMap({ $0 }) {
+            guard !path.isEmpty, !path.utf8.contains(0) else {
+                throw NATSError.connectionFailed("TLS file paths must be non-empty strings without null bytes")
+            }
+        }
+
+        try checkTLSOption(natsOptions_SetSecure(ptr, true), operation: "enable TLS")
+        if let caFile {
+            try checkTLSOption(natsOptions_LoadCATrustedCertificates(ptr, caFile), operation: "load trusted CA certificates")
+        }
+        if let clientCertificateFile, let clientPrivateKeyFile {
+            try checkTLSOption(
+                natsOptions_LoadCertificatesChain(ptr, clientCertificateFile, clientPrivateKeyFile),
+                operation: "load the client certificate chain"
+            )
+        }
+    }
+
+    private func checkTLSOption(_ status: natsStatus, operation: String) throws {
+        guard status == NATS_OK else {
+            let reason = String(cString: natsStatus_GetText(status))
+            throw NATSError.connectionFailed("Could not \(operation): \(reason)")
+        }
+    }
+
     /// Configures servers in priority order. The native options copy the supplied URLs.
     public func setServerPool(_ urls: [String]) throws {
         guard !urls.isEmpty, let count = Int32(exactly: urls.count) else {

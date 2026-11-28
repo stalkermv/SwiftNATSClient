@@ -42,6 +42,13 @@ final class NativeConnection: @unchecked Sendable {
                     try options.setMaxReconnects(configuration.maxReconnects)
                     try options.setReconnectWait(configuration.reconnectWait)
                 }
+                if let tls = configuration.tls {
+                    try options.setTLS(
+                        caFile: tls.caFile,
+                        clientCertificateFile: tls.clientCertificateFile,
+                        clientPrivateKeyFile: tls.clientPrivateKeyFile
+                    )
+                }
 
                 switch configuration.auth {
                 case .none:
