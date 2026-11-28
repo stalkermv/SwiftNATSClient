@@ -30,9 +30,20 @@ public final class NATSConnectionHandle {
     
     /// Publishes a message to the specified subject.
     public func publish(subject: String, data: Data) throws {
+        try publish(subject: subject, data: data, headers: [:])
+    }
+
+    public func publish(subject: String, data: Data, headers: [String: [String]]) throws {
         guard let ptr = ptr else { throw NATSError.publishFailed("Not connected") }
-        let status = data.withUnsafeBytes { buf in
-            natsConnection_Publish(ptr, subject, buf.baseAddress, Int32(buf.count))
+        let status: natsStatus
+        if headers.isEmpty {
+            guard let length = Int32(exactly: data.count) else {
+                throw NATSError.publishFailed("Payload length exceeds the native message limit")
+            }
+            status = data.withUnsafeBytes { natsConnection_Publish(ptr, subject, $0.baseAddress, length) }
+        } else {
+            let message = try NATSMsgHandle(subject: subject, data: data, headers: headers)
+            status = message.withPointer { natsConnection_PublishMsg(ptr, $0) }
         }
         if status != NATS_OK {
             let errStr = String(cString: natsStatus_GetText(status))
@@ -138,16 +149,37 @@ extension NATSConnectionHandle {
     ///   - data: Request payload.
     ///   - timeout: Timeout in milliseconds.
     /// - Returns: NATSMsgHandle with reply.
-    /// - Throws: NATSError on failure or timeout.
+    /// - Throws: `NATSRequestError` for an expired deadline or no responders, or `NATSError` for other failures.
     public func request(subject: String, data: Data, timeout: Int64 = 2000) throws -> NATSMsgHandle {
+        try request(subject: subject, data: data, headers: [:], timeout: timeout)
+    }
+
+    public func request(
+        subject: String, data: Data, headers: [String: [String]], timeout: Int64 = 2000
+    ) throws -> NATSMsgHandle {
         guard let ptr = ptr else { throw NATSError.publishFailed("Not connected") }
         var msgPtr: OpaquePointer? = nil
-        let status = data.withUnsafeBytes { buf in
-            natsConnection_Request(&msgPtr, ptr, subject, buf.baseAddress, Int32(buf.count), timeout)
-        }
-        if status == NATS_OK, let msgPtr = msgPtr {
-            return NATSMsgHandle(takingOwnershipOf: msgPtr)
+        let status: natsStatus
+        if headers.isEmpty {
+            guard let length = Int32(exactly: data.count) else {
+                throw NATSError.publishFailed("Payload length exceeds the native message limit")
+            }
+            status = data.withUnsafeBytes {
+                natsConnection_Request(&msgPtr, ptr, subject, $0.baseAddress, length, timeout)
+            }
         } else {
+            let message = try NATSMsgHandle(subject: subject, data: data, headers: headers)
+            status = message.withPointer { natsConnection_RequestMsg(&msgPtr, ptr, $0, timeout) }
+        }
+        if status == NATS_OK, let msgPtr {
+            return NATSMsgHandle(takingOwnershipOf: msgPtr)
+        }
+        switch status {
+        case NATS_TIMEOUT:
+            throw NATSRequestError.timeout
+        case NATS_NO_RESPONDERS:
+            throw NATSRequestError.noResponders
+        default:
             let errStr = String(cString: natsStatus_GetText(status))
             throw NATSError.publishFailed("Request failed: \(errStr)")
         }

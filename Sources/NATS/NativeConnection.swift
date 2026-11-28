@@ -78,9 +78,9 @@ final class NativeConnection: @unchecked Sendable {
         }
     }
 
-    func publish(subject: String, data: Data) async throws {
+    func publish(subject: String, data: Data, headers: [String: [String]]) async throws {
         try await controlQueue.submit {
-            Result { try self.handle.publish(subject: subject, data: data) }
+            Result { try self.handle.publish(subject: subject, data: data, headers: headers) }
         }.get()
     }
 
@@ -90,11 +90,16 @@ final class NativeConnection: @unchecked Sendable {
         }
     }
 
-    func request(subject: String, data: Data, timeout: Int64) async -> Result<NATSMessage, any Error> {
+    func request(
+        subject: String, data: Data, headers: [String: [String]], timeout: Int64
+    ) async -> Result<NATSMessage, any Error> {
         await Self.requestQueue.submit {
             Result {
-                let message = try self.handle.request(subject: subject, data: data, timeout: timeout)
-                return NATSMessage(subject: message.subject ?? subject, data: message.data ?? Data())
+                let message = try self.handle.request(subject: subject, data: data, headers: headers, timeout: timeout)
+                return NATSMessage(
+                    subject: message.subject ?? subject, data: message.data ?? Data(),
+                    replyTo: message.replyTo, headers: message.headers
+                )
             }
         }
     }

@@ -39,7 +39,7 @@ final class SubscriptionRegistry: @unchecked Sendable {
         guard let context,
               let continuation = shared.continuation(for: UInt(bitPattern: context)),
               let subject = message.subject, let data = message.data else { return }
-        continuation.yield(NATSMessage(subject: subject, data: data))
+        continuation.yield(NATSMessage(subject: subject, data: data, replyTo: message.replyTo, headers: message.headers))
     }
 
     static let subscriptionCompleted: NATSSubscriptionCompletionHandler = { context in
