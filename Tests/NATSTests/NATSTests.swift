@@ -4,6 +4,18 @@ import NATSCore
 import NATS
 
 struct NATSTests {
+    @Test(arguments: [0.0, -1.0, Double.nan, Double.infinity, Double(Int32.max) / 1_000 + 1])
+    func rejectsInvalidFlushTimeout(seconds: TimeInterval) async {
+        let client = NATSClient(configuration: .init())
+
+        await #expect {
+            try await client.flush(timeout: seconds)
+        } throws: { error in
+            guard case NATSError.publishFailed(let reason) = error else { return false }
+            return reason.hasPrefix("Flush timeout")
+        }
+    }
+
     @Test(arguments: [Int.min, Int.max].filter { Int32(exactly: $0) == nil })
     func reportsOutOfRangeMaxReconnectsWhenClientStarts(maxReconnects: Int) async {
         let client = NATSClient(configuration: .init(maxReconnects: maxReconnects))

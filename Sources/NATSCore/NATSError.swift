@@ -12,3 +12,13 @@ public enum NATSError: Error {
     case subscribeFailed(String)
     case unknown(Int32)
 }
+
+/// Errors specific to Core NATS request/reply.
+public enum NATSRequestError: Error, Equatable {
+    /// No reply arrived within the request deadline.
+    case timeout
+    /// The server reported that the request subject had no subscribers.
+    case noResponders
+    /// The message supplied when responding has no reply subject.
+    case missingReplySubject
+}

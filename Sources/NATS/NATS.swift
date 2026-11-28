@@ -3,6 +3,9 @@ import Logging
 import NATSCore
 import ServiceLifecycle
 
+/// Errors reported by Core NATS request/reply operations.
+public typealias NATSRequestError = NATSCore.NATSRequestError
+
 public final class NATSClient: Service, Sendable {
     public let configuration: NATSClientConfiguration
     private let lifecycle: Lifecycle
@@ -14,16 +17,21 @@ public final class NATSClient: Service, Sendable {
 
     /// Runs the client until graceful shutdown or cancellation.
     public func run() async throws {
-        let (stop, signalStop) = AsyncStream<Void>.makeStream()
-        let finish: @Sendable () -> Void = { signalStop.finish() }
+        let (stop, signalStop) = AsyncStream<ShutdownMode>.makeStream(bufferingPolicy: .bufferingNewest(1))
         try await withGracefulShutdownHandler(operation: {
             try await withTaskCancellationHandler(operation: {
                 try await lifecycle.run(until: stop)
-            }, onCancel: finish)
-        }, onGracefulShutdown: finish)
+            }, onCancel: {
+                signalStop.yield(.immediate)
+                signalStop.finish()
+            })
+        }, onGracefulShutdown: {
+            signalStop.yield(.graceful)
+            signalStop.finish()
+        })
     }
 
-    /// Triggers graceful shutdown and waits until the connection is closed.
+    /// Attempts to drain until the configured deadline and waits for the connection to close.
     public func triggerGracefulShutdown() async {
         await lifecycle.shutdown()
     }
@@ -33,20 +41,53 @@ public final class NATSClient: Service, Sendable {
     }
 
     public func publish(subject: String, data: Data) async throws {
-        let connection = try await lifecycle.connection()
-        try await connection.publish(subject: subject, data: data)
+        try await publish(subject: subject, data: data, headers: [:])
     }
 
-    /// Sends a request. A submitted native request runs until a reply, timeout, or connection closure.
-    public func request(subject: String, data: Data, timeout: TimeInterval = 2.0) async throws -> NATSMessage {
+    /// Publishes a payload with case-sensitive, potentially repeated header values.
+    public func publish(subject: String, data: Data, headers: [String: [String]]) async throws {
         let connection = try await lifecycle.connection()
-        guard let milliseconds = Int64(exactly: (timeout * 1_000).rounded(.towardZero)), milliseconds >= 0 else {
+        try await connection.publish(subject: subject, data: data, headers: headers)
+    }
+
+    /// Waits for the server to process protocol commands queued before this call.
+    /// The positive timeout is in seconds and rounds up to whole milliseconds.
+    public func flush(timeout: TimeInterval = 2.0) async throws {
+        guard let milliseconds = Int32(exactly: (timeout * 1_000).rounded(.up)), milliseconds > 0 else {
+            throw NATSError.publishFailed("Flush timeout must be positive and fit in Int32 milliseconds")
+        }
+        try Task.checkCancellation()
+        let connection = try await lifecycle.connection()
+        let result = await connection.flush(timeout: milliseconds)
+        try Task.checkCancellation()
+        try result.get()
+    }
+
+    /// Sends a request and returns the first reply.
+    /// A submitted native request runs until a reply, timeout, or connection closure.
+    public func request(subject: String, data: Data, timeout: TimeInterval = 2.0) async throws -> NATSMessage {
+        try await request(subject: subject, data: data, headers: [:], timeout: timeout)
+    }
+
+    /// Sends a request with headers and returns the first reply.
+    /// - Throws: `NATSRequestError.timeout` or `NATSRequestError.noResponders` when applicable.
+    public func request(
+        subject: String, data: Data, headers: [String: [String]], timeout: TimeInterval = 2.0
+    ) async throws -> NATSMessage {
+        let connection = try await lifecycle.connection()
+        guard timeout >= 0, let milliseconds = Int64(exactly: (timeout * 1_000).rounded(.towardZero)) else {
             throw NATSError.publishFailed("Request timeout must be finite, nonnegative, and fit in Int64 milliseconds")
         }
         try Task.checkCancellation()
-        let result = await connection.request(subject: subject, data: data, timeout: milliseconds)
+        let result = await connection.request(subject: subject, data: data, headers: headers, timeout: milliseconds)
         try Task.checkCancellation()
         return try result.get()
+    }
+
+    /// Sends a reply to the reply subject supplied with the original request.
+    public func respond(to request: NATSMessage, data: Data, headers: [String: [String]] = [:]) async throws {
+        guard let replyTo = request.replyTo, !replyTo.isEmpty else { throw NATSRequestError.missingReplySubject }
+        try await publish(subject: replyTo, data: data, headers: headers)
     }
 
     public func subscribe(subject: String) -> AsyncCancelOnGracefulShutdownSequence<AsyncStream<NATSMessage>> {
@@ -74,5 +115,10 @@ public final class NATSClient: Service, Sendable {
 
     public var connectionState: ClientState {
         get async { await lifecycle.connectionState }
+    }
+
+    enum ShutdownMode: Sendable {
+        case graceful
+        case immediate
     }
 }

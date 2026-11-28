@@ -9,13 +9,13 @@ extension NATSClient {
             case idle
             case connecting(UUID)
             case connected(UUID, NativeConnection)
-            case closing(UUID)
+            case closing(UUID, NativeConnection?)
             case closed
             case failed(any Error)
 
             var generation: UUID? {
                 switch self {
-                case .connecting(let generation), .connected(let generation, _), .closing(let generation):
+                case .connecting(let generation), .connected(let generation, _), .closing(let generation, _):
                     return generation
                 case .idle, .closed, .failed:
                     return nil
@@ -50,7 +50,7 @@ extension NATSClient {
             }
         }
 
-        func run(until stop: AsyncStream<Void>) async throws {
+        func run(until stop: AsyncStream<ShutdownMode>) async throws {
             if Task.isCancelled || Task.isShuttingDownGracefully {
                 if case .idle = phase { completeShutdown() }
                 try Task.checkCancellation()
@@ -91,7 +91,7 @@ extension NATSClient {
                 logger?.info("NATSClient connected to \(configuration.url)")
                 await waitForShutdown(generation: generation)
             } else {
-                phase = .closing(generation)
+                phase = .closing(generation, nil)
                 await connection.close()
                 completeShutdown()
             }
@@ -99,33 +99,46 @@ extension NATSClient {
             try Task.checkCancellation()
         }
 
-        private func stopOnSignal(_ stop: AsyncStream<Void>, generation: UUID) async {
+        private func stopOnSignal(_ stop: AsyncStream<ShutdownMode>, generation: UUID) async {
             var iterator = stop.makeAsyncIterator()
-            _ = await iterator.next()
-            await shutdown(generation: generation)
+            let mode = await iterator.next() ?? .immediate
+            await shutdown(generation: generation, mode: Task.isCancelled ? .immediate : mode)
         }
 
-        func shutdown(generation: UUID? = nil) async {
+        func shutdown(generation: UUID? = nil, mode: ShutdownMode = .graceful) async {
             if let generation, phase.generation != generation { return }
 
             switch phase {
             case .idle, .failed:
                 completeShutdown()
             case .connecting(let generation):
-                phase = .closing(generation)
+                phase = .closing(generation, nil)
                 await waitForShutdown(generation: generation)
             case .connected(let generation, let connection):
-                phase = .closing(generation)
+                phase = .closing(generation, connection)
+                switch mode {
+                case .graceful:
+                    do {
+                        try await connection.drain()
+                    } catch {
+                        if !(error is CancellationError) {
+                            logger?.warning("NATSClient drain ended before completion: \(error)")
+                        }
+                        await connection.close()
+                    }
+                case .immediate:
+                    await connection.close()
+                }
+
                 let subscriptions = self.subscriptions
                 self.subscriptions.removeAll()
                 for id in subscriptions.keys {
                     SubscriptionRegistry.shared.finish(id)
                 }
-                await connection.close()
-                withExtendedLifetime(subscriptions) {}
                 completeShutdown()
-                logger?.info("NATSClient disconnected (graceful shutdown)")
-            case .closing(let generation):
+                logger?.info("NATSClient disconnected")
+            case .closing(let generation, let connection):
+                if case .immediate = mode, let connection { await connection.close() }
                 await waitForShutdown(generation: generation)
             case .closed:
                 break
@@ -169,10 +182,11 @@ extension NATSClient {
             subscriptions[id] = .registering
             do {
                 let subscription = try await connection.subscribe(subject: subject, id: id)
-                guard case .connected(generation, _) = phase,
+                guard phase.generation == generation,
                       subscriptions[id] != nil,
                       SubscriptionRegistry.shared.contains(id) else {
                     subscriptions.removeValue(forKey: id)
+                    SubscriptionRegistry.shared.finish(id)
                     await subscription.unsubscribe()
                     return
                 }

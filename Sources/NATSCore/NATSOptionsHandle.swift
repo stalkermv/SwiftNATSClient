@@ -25,6 +25,40 @@ public final class NATSOptionsHandle {
     public func setURL(_ url: String) {
         natsOptions_SetURL(ptr, url)
     }
+
+    /// Configures servers in priority order. The native options copy the supplied URLs.
+    public func setServerPool(_ urls: [String]) throws {
+        guard !urls.isEmpty, let count = Int32(exactly: urls.count) else {
+            throw NATSError.connectionFailed("The server pool must have between one and Int32.max URLs")
+        }
+
+        var allocatedURLs: [UnsafeMutablePointer<CChar>] = []
+        defer { allocatedURLs.forEach { free($0) } }
+        for url in urls {
+            guard !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !url.utf8.contains(0) else {
+                throw NATSError.connectionFailed("Server URLs must be non-empty strings without null bytes")
+            }
+            guard let copy = strdup(url) else {
+                throw NATSError.connectionFailed("Could not allocate the server pool")
+            }
+            allocatedURLs.append(copy)
+        }
+
+        var nativeURLs: [UnsafePointer<CChar>?] = allocatedURLs.map { UnsafePointer($0) }
+        let status = nativeURLs.withUnsafeMutableBufferPointer { buffer in
+            natsOptions_SetServers(ptr, buffer.baseAddress, count)
+        }
+        guard status == NATS_OK else {
+            let reason = String(cString: natsStatus_GetText(status))
+            throw NATSError.connectionFailed("Could not set the server pool: \(reason)")
+        }
+
+        let orderingStatus = natsOptions_SetNoRandomize(ptr, true)
+        guard orderingStatus == NATS_OK else {
+            let reason = String(cString: natsStatus_GetText(orderingStatus))
+            throw NATSError.connectionFailed("Could not set the server pool order: \(reason)")
+        }
+    }
     
     public func setClosedCallback(_ cb: @escaping NATSConnectionHandler, closure: UnsafeMutableRawPointer?) {
         natsOptions_SetClosedCB(ptr, cb, closure)
