@@ -219,6 +219,67 @@ extension NATSClient {
             }
         }
 
+        func subscribe(
+            subject: String,
+            queueGroup: String?,
+            id: UInt,
+            readinessTimeout: Int32,
+            deliveryState: SubscriptionDeliveryState
+        ) async throws {
+            try Task.checkCancellation()
+            guard SubscriptionRegistry.shared.contains(id) else { throw CancellationError() }
+            guard case .connected(let generation, let connection) = phase else {
+                throw NATSError.connectionFailed("Not connected")
+            }
+
+            subscriptions[id] = .registering
+            var registeredSubscription: NativeSubscription?
+            do {
+                let subscription = try await connection.subscribe(subject: subject, queueGroup: queueGroup, id: id)
+                registeredSubscription = subscription
+                try Task.checkCancellation()
+                if let failure = deliveryState.failure { throw failure }
+                guard case .connected(let currentGeneration, _) = phase,
+                      currentGeneration == generation,
+                      subscriptions[id] != nil,
+                      SubscriptionRegistry.shared.contains(id) else {
+                    throw NATSError.connectionFailed("Client closed while subscribing")
+                }
+
+                subscriptions[id] = .registered(subscription)
+                guard case .connected(let currentGeneration, _) = phase,
+                      currentGeneration == generation,
+                      subscriptions[id] != nil,
+                      SubscriptionRegistry.shared.contains(id) else {
+                    throw NATSError.connectionFailed("Client closed while subscribing")
+                }
+                if let failure = deliveryState.failure { throw failure }
+
+                let flushResult = await connection.flush(timeout: readinessTimeout)
+                try Task.checkCancellation()
+                if let failure = deliveryState.failure { throw failure }
+                try flushResult.get()
+                guard case .connected(let currentGeneration, _) = phase,
+                      currentGeneration == generation,
+                      subscriptions[id] != nil,
+                      SubscriptionRegistry.shared.contains(id) else {
+                    throw NATSError.connectionFailed("Client closed while subscribing")
+                }
+
+                logger?.info("Subscribed to subject: \(subject)")
+            } catch {
+                subscriptions.removeValue(forKey: id)
+                let surfacedError = deliveryState.failure ?? error
+                SubscriptionRegistry.shared.finish(id)
+                if let registeredSubscription,
+                   case .connected(let activeGeneration, _) = phase,
+                   activeGeneration == generation {
+                    await registeredSubscription.unsubscribe()
+                }
+                throw surfacedError
+            }
+        }
+
         func unsubscribe(_ id: UInt) async {
             if case .registered(let subscription) = subscriptions.removeValue(forKey: id) {
                 await subscription.unsubscribe()

@@ -4,6 +4,99 @@ import Testing
 
 struct CoreMessageIntegrationTests {
     @Test
+    func testAsyncSubscriptionIsReadyBeforeItReturns() async throws {
+        try await NATSTestServer.withRunningServer { server in
+            try await withConnectedClient(server) { client in
+                let subject = "test.natsclient.subscription.ready.\(UUID().uuidString)"
+                let messages = try await client.subscribe(subject: subject, queueGroup: nil)
+
+                // No monitor polling or second flush: return means the broker has processed SUB.
+                try await client.publish(subject: subject, data: Data("ready".utf8))
+                let received = try await firstMessage(from: messages)
+                #expect(received.string == "ready")
+            }
+        }
+    }
+
+    @Test
+    func testQueueGroupDistributesEachMessageToOneSubscriber() async throws {
+        try await NATSTestServer.withRunningServer { server in
+            try await withConnectedClient(server) { firstClient in
+                try await withConnectedClient(server) { secondClient in
+                    let subject = "test.natsclient.subscription.queue.\(UUID().uuidString)"
+                    let queueGroup = "workers-\(UUID().uuidString)"
+                    let first = try await firstClient.subscribe(
+                        subject: subject, queueGroup: queueGroup, bufferSize: 128
+                    )
+                    let second = try await secondClient.subscribe(
+                        subject: subject, queueGroup: queueGroup, bufferSize: 128
+                    )
+                    let expected = Set((0..<40).map { "message-\($0)" })
+                    let collector = QueueGroupMessageCollector(expected: expected)
+
+                    for message in expected {
+                        try await firstClient.publish(subject: subject, data: Data(message.utf8))
+                    }
+
+                    try await withThrowingTaskGroup(of: Void.self) { consumers in
+                        consumers.addTask {
+                            var iterator = first.makeAsyncIterator()
+                            while let message = try await iterator.next() {
+                                if await collector.receive(message, from: "first") { return }
+                            }
+                        }
+                        consumers.addTask {
+                            var iterator = second.makeAsyncIterator()
+                            while let message = try await iterator.next() {
+                                if await collector.receive(message, from: "second") { return }
+                            }
+                        }
+                        consumers.addTask {
+                            try await Task.sleep(for: .seconds(5))
+                            throw IntegrationTestError.timedOut("receive all queue group messages")
+                        }
+
+                        _ = try await consumers.next()
+                        consumers.cancelAll()
+                    }
+
+                    let summary = await collector.summary()
+                    #expect(summary.received == expected)
+                    #expect(summary.duplicateCount == 0)
+                    #expect(summary.consumerCounts["first", default: 0] > 0)
+                    #expect(summary.consumerCounts["second", default: 0] > 0)
+                }
+            }
+        }
+    }
+
+    @Test
+    func testBoundedSubscriptionReportsSlowConsumerOverflow() async throws {
+        try await NATSTestServer.withRunningServer { server in
+            try await withConnectedClient(server) { client in
+                let subject = "test.natsclient.subscription.overflow.\(UUID().uuidString)"
+                let messages = try await client.subscribe(subject: subject, queueGroup: nil, bufferSize: 1)
+
+                // Fill and overflow the one-message buffer before starting an iterator.
+                for index in 0..<32 {
+                    try await client.publish(subject: subject, data: Data("message-\(index)".utf8))
+                }
+                try await client.flush()
+                try await Task.sleep(for: .milliseconds(100))
+
+                var iterator = messages.makeAsyncIterator()
+                #expect(try await iterator.next()?.string == "message-0")
+                do {
+                    _ = try await iterator.next()
+                    Issue.record("Expected the stream to fail after its bounded buffer overflowed")
+                } catch let error as NATSSubscriptionError {
+                    #expect(error == .slowConsumer(bufferSize: 1))
+                }
+            }
+        }
+    }
+
+    @Test
     func testPublishPreservesRepeatedHeadersAndPayload() async throws {
         try await NATSTestServer.withRunningServer { server in
             try await withConnectedClient(server) { client in
@@ -118,5 +211,29 @@ struct CoreMessageIntegrationTests {
             defer { tasks.cancelAll() }
             return try #require(try await tasks.next())
         }
+    }
+}
+
+private actor QueueGroupMessageCollector {
+    private let expected: Set<String>
+    private var messages: [String: String] = [:]
+    private var duplicateCount = 0
+    private var consumerCounts: [String: Int] = [:]
+
+    init(expected: Set<String>) {
+        self.expected = expected
+    }
+
+    func receive(_ message: NATSMessage, from consumer: String) -> Bool {
+        guard let value = message.string else { return false }
+        if messages.updateValue(consumer, forKey: value) != nil {
+            duplicateCount += 1
+        }
+        consumerCounts[consumer, default: 0] += 1
+        return Set(messages.keys).isSuperset(of: expected)
+    }
+
+    func summary() -> (received: Set<String>, duplicateCount: Int, consumerCounts: [String: Int]) {
+        (Set(messages.keys), duplicateCount, consumerCounts)
     }
 }

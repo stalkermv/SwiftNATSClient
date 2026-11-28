@@ -131,6 +131,46 @@ struct OwnershipIntegrationTests {
             }
         }
     }
+
+    @Test
+    func testCancelledAwaitedSubscriptionCleansUpWhenShutdownRacesFlush() async throws {
+        try await withinDeadline("clean up a cancelled subscription while shutdown races its flush") {
+            try await NATSTestServer.withRunningServer { server in
+                let client = makeClient(server, drainTimeout: 0.5)
+                try await withThrowingTaskGroup(of: Void.self) { service in
+                    service.addTask { try await client.run() }
+                    try await waitForConnection(client)
+
+                    try await server.withPausedBroker {
+                        let subject = "test.natsclient.subscribe.flush-race.\(UUID().uuidString)"
+                        let subscribing = Task {
+                            try await client.subscribe(
+                                subject: subject,
+                                queueGroup: nil,
+                                bufferSize: 1,
+                                readinessTimeout: 5
+                            )
+                        }
+
+                        // Allow SUB to be queued and the positive-timeout PING/PONG flush to block.
+                        try await Task.sleep(for: .milliseconds(200))
+                        subscribing.cancel()
+                        service.addTask { await client.shutdown() }
+                        try await waitFor("close while subscribe flush is pending", timeout: .seconds(3)) {
+                            await client.connectionState == .closed
+                        }
+
+                        await #expect(throws: CancellationError.self) {
+                            _ = try await subscribing.value
+                        }
+                    }
+
+                    try await service.waitForAll()
+                    #expect(await client.connectionState == .closed)
+                }
+            }
+        }
+    }
 }
 
 private func makeClient(_ server: NATSTestServer, drainTimeout: TimeInterval = 5) -> NATSClient {

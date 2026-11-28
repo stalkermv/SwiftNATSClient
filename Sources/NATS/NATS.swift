@@ -11,6 +11,8 @@ public enum NATSConnectionReadinessError: Error, Sendable, Equatable {
 
 /// Errors reported by Core NATS request/reply operations.
 public typealias NATSRequestError = NATSCore.NATSRequestError
+/// Errors reported by bounded Core NATS subscriptions.
+public typealias NATSSubscriptionError = NATSCore.NATSSubscriptionError
 
 public final class NATSClient: Service, Sendable {
     public let configuration: NATSClientConfiguration
@@ -129,6 +131,65 @@ public final class NATSClient: Service, Sendable {
         }
 
         return messages.cancelOnGracefulShutdown()
+    }
+
+    /// Creates a bounded Core NATS subscription and waits for the broker to process its SUB.
+    ///
+    /// The broker flush confirms the subscription is active before this method returns.
+    /// Messages are buffered oldest-first up to `bufferSize`; when the buffer is full, the
+    /// subscription terminates with `NATSSubscriptionError.slowConsumer` after buffered messages
+    /// have been delivered. Pass `nil` for `queueGroup` to create an ordinary subscription.
+    ///
+    /// - Parameters:
+    ///   - subject: Subject to subscribe to.
+    ///   - queueGroup: Optional queue group name for load-balanced delivery.
+    ///   - bufferSize: Maximum number of messages waiting for the consumer. Must be positive.
+    ///   - readinessTimeout: Maximum time to wait for the broker's flush confirmation.
+    public func subscribe(
+        subject: String,
+        queueGroup: String?,
+        bufferSize: Int = 256,
+        readinessTimeout: TimeInterval = 2.0
+    ) async throws -> AsyncThrowingStream<NATSMessage, any Error> {
+        guard bufferSize > 0 else {
+            throw NATSError.subscribeFailed("Subscription buffer size must be positive")
+        }
+        if let queueGroup, queueGroup.isEmpty {
+            throw NATSError.subscribeFailed("Queue group name must not be empty")
+        }
+        guard let timeout = Int32(exactly: (readinessTimeout * 1_000).rounded(.up)), timeout > 0 else {
+            throw NATSError.subscribeFailed("Subscription readiness timeout must be positive and fit in Int32 milliseconds")
+        }
+        try Task.checkCancellation()
+
+        let (messages, continuation) = AsyncThrowingStream<NATSMessage, any Error>.makeStream(
+            bufferingPolicy: .bufferingOldest(bufferSize)
+        )
+        let lifecycle = self.lifecycle
+        let deliveryState = SubscriptionDeliveryState()
+        let id = SubscriptionRegistry.shared.insert(continuation, bufferSize: bufferSize, state: deliveryState)
+        continuation.onTermination = { [weak lifecycle] _ in
+            SubscriptionRegistry.shared.remove(id)
+            Task { await lifecycle?.unsubscribe(id) }
+        }
+
+        do {
+            try await lifecycle.subscribe(
+                subject: subject,
+                queueGroup: queueGroup,
+                id: id,
+                readinessTimeout: timeout,
+                deliveryState: deliveryState
+            )
+            if let failure = deliveryState.failure { throw failure }
+            try Task.checkCancellation()
+            return messages
+        } catch {
+            let surfacedError = deliveryState.failure ?? error
+            SubscriptionRegistry.shared.finish(id)
+            await lifecycle.unsubscribe(id)
+            throw surfacedError
+        }
     }
 
     public enum ClientState: Sendable, Equatable {

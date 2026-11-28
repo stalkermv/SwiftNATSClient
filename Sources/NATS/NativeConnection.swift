@@ -124,15 +124,25 @@ final class NativeConnection: @unchecked Sendable {
         }
     }
 
-    func subscribe(subject: String, id: UInt) async throws -> NativeSubscription {
+    func subscribe(subject: String, queueGroup: String? = nil, id: UInt) async throws -> NativeSubscription {
         try await controlQueue.submit {
             Result {
                 let opaqueID = UnsafeMutableRawPointer(bitPattern: id)
-                let subscription = try self.handle.subscribe(
-                    subject: subject,
-                    callback: SubscriptionRegistry.receiveMessage,
-                    closure: opaqueID
-                )
+                let subscription: NATSSubscriptionHandle
+                if let queueGroup {
+                    subscription = try self.handle.queueSubscribe(
+                        subject: subject,
+                        queue: queueGroup,
+                        callback: SubscriptionRegistry.receiveMessage,
+                        closure: opaqueID
+                    )
+                } else {
+                    subscription = try self.handle.subscribe(
+                        subject: subject,
+                        callback: SubscriptionRegistry.receiveMessage,
+                        closure: opaqueID
+                    )
+                }
                 try subscription.setCompletionCallback(SubscriptionRegistry.subscriptionCompleted, closure: opaqueID)
                 return NativeSubscription(subscription, queue: self.controlQueue)
             }

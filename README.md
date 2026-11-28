@@ -125,6 +125,22 @@ let config = NATSClientConfiguration(
 
 After publishing, call `try await client.flush()` when you need the broker to confirm it processed the queued protocol commands.
 
+For a subscription that must be ready before it returns, use the bounded async API. It waits for the broker to process `SUB` (or queue `SUB`) and buffers up to the configured number of messages. If the consumer falls behind and the buffer fills, iteration throws `NATSSubscriptionError.slowConsumer` after buffered messages are delivered.
+
+```swift
+let stream = try await client.subscribe(
+    subject: "orders.created",
+    queueGroup: "order-workers",
+    bufferSize: 128
+)
+
+for try await message in stream {
+    await process(message)
+}
+```
+
+Pass `queueGroup: nil` for a regular subscription. The existing non-throwing `subscribe(subject:)` API remains available.
+
 ### Graceful shutdown
 
 `shutdown()` and ServiceLifecycle graceful shutdown drain the native connection before closing it. Active subscriptions can receive pending messages during drain. Set `drainTimeout` in seconds to change the default five-second deadline. The client closes the connection if drain times out. Cancelling the task running `run()` closes the connection immediately.
