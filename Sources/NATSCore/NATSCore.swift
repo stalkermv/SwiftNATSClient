@@ -40,6 +40,16 @@ public final class NATSConnectionHandle {
         }
     }
     
+    /// Flushes the connection by waiting up to the given number of milliseconds for the server.
+    public func flush(timeout: Int32) throws {
+        guard let ptr else { throw NATSError.publishFailed("Not connected") }
+        let status = natsConnection_FlushTimeout(ptr, Int64(timeout))
+        guard status == NATS_OK else {
+            let reason = String(cString: natsStatus_GetText(status))
+            throw NATSError.publishFailed("Flush failed: \(reason)")
+        }
+    }
+
     /// Closes the connection.
     public func close() {
         if let ptr = ptr { natsConnection_Close(ptr) }

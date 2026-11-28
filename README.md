@@ -96,6 +96,8 @@ let config = NATSClientConfiguration(
 )
 ```
 
+After publishing, call `try await client.flush()` when you need the broker to confirm it processed the queued protocol commands.
+
 ## CNATS
 
 This package depends on [the `nats.c` library](https://github.com/nats-io/nats.c), included as a submodule.

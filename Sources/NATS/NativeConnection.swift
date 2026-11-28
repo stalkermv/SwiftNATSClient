@@ -60,6 +60,12 @@ final class NativeConnection: @unchecked Sendable {
         }.get()
     }
 
+    func flush(timeout: Int32) async -> Result<Void, any Error> {
+        await Self.requestQueue.submit {
+            Result { try self.handle.flush(timeout: timeout) }
+        }
+    }
+
     func request(subject: String, data: Data, timeout: Int64) async -> Result<NATSMessage, any Error> {
         await Self.requestQueue.submit {
             Result {

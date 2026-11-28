@@ -37,6 +37,19 @@ public final class NATSClient: Service, Sendable {
         try await connection.publish(subject: subject, data: data)
     }
 
+    /// Waits for the server to process protocol commands queued before this call.
+    /// The positive timeout is in seconds and rounds up to whole milliseconds.
+    public func flush(timeout: TimeInterval = 2.0) async throws {
+        guard let milliseconds = Int32(exactly: (timeout * 1_000).rounded(.up)), milliseconds > 0 else {
+            throw NATSError.publishFailed("Flush timeout must be positive and fit in Int32 milliseconds")
+        }
+        try Task.checkCancellation()
+        let connection = try await lifecycle.connection()
+        let result = await connection.flush(timeout: milliseconds)
+        try Task.checkCancellation()
+        try result.get()
+    }
+
     /// Sends a request. A submitted native request runs until a reply, timeout, or connection closure.
     public func request(subject: String, data: Data, timeout: TimeInterval = 2.0) async throws -> NATSMessage {
         let connection = try await lifecycle.connection()

@@ -72,6 +72,7 @@ struct IntegrationTests {
         let payload = Data("hello highlevel".utf8)
         try await server.waitForSubscription(to: subject)
         try await client.publish(subject: subject, data: payload)
+        try await client.flush()
 
         let message = try await withDeadline("receive message on \(subject)") {
             var iterator = messages.makeAsyncIterator()
