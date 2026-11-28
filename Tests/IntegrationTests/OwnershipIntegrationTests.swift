@@ -5,6 +5,77 @@ import Testing
 
 struct OwnershipIntegrationTests {
     @Test
+    func testGracefulShutdownDrainsMessagesPendingAtTheBroker() async throws {
+        try await withinDeadline("deliver pending messages during graceful shutdown") {
+            try await NATSTestServer.withRunningServer { server in
+                let client = makeClient(server)
+                try await withThrowingTaskGroup(of: Void.self) { service in
+                    service.addTask { try await client.run() }
+                    try await waitForConnection(client)
+
+                    let subject = "test.natsclient.drain.\(UUID().uuidString)"
+                    let payloads = (0..<8).map { Data("pending \($0)".utf8) }
+                    let messages = client.subscribe(subject: subject)
+                    try await server.waitForSubscription(to: subject)
+
+                    try await server.withPausedBroker {
+                        // Publish and drain share a TCP connection. The broker will process PUBs before UNSUB.
+                        for payload in payloads {
+                            try await client.publish(subject: subject, data: payload)
+                        }
+                        service.addTask { await client.shutdown() }
+                        try await waitFor("begin draining", timeout: .seconds(2)) {
+                            let state = await client.connectionState
+                            try #require(state != .closed)
+                            return state == .closing
+                        }
+                    }
+
+                    var received: [Data] = []
+                    for await message in messages {
+                        #expect(message.subject == subject)
+                        received.append(message.data)
+                    }
+                    #expect(received == payloads)
+                    try await service.waitForAll()
+                    #expect(await client.connectionState == .closed)
+                }
+            }
+        }
+    }
+
+    @Test
+    func testGracefulShutdownClosesWhenBrokerDoesNotRespond() async throws {
+        try await withinDeadline("close the connection after the drain deadline") {
+            try await NATSTestServer.withRunningServer { server in
+                let client = makeClient(server, drainTimeout: 0.5)
+                try await withThrowingTaskGroup(of: Void.self) { service in
+                    service.addTask { try await client.run() }
+                    try await waitForConnection(client)
+
+                    let subject = "test.natsclient.drain.timeout.\(UUID().uuidString)"
+                    let messages = client.subscribe(subject: subject)
+                    try await server.waitForSubscription(to: subject)
+
+                    try await server.withPausedBroker {
+                        let clock = ContinuousClock()
+                        let start = clock.now
+                        service.addTask { await client.shutdown() }
+                        try await waitFor("close while the broker cannot respond", timeout: .seconds(3)) {
+                            await client.connectionState == .closed
+                        }
+                        #expect(start.duration(to: clock.now) >= .milliseconds(300))
+                    }
+
+                    var iterator = messages.makeAsyncIterator()
+                    #expect(await iterator.next() == nil)
+                    try await service.waitForAll()
+                }
+            }
+        }
+    }
+
+    @Test
     func testConcurrentShutdownFinishesActiveSubscription() async throws {
         try await withinDeadline("close the connection and subscription under load") {
             try await NATSTestServer.withRunningServer { server in
@@ -62,10 +133,11 @@ struct OwnershipIntegrationTests {
     }
 }
 
-private func makeClient(_ server: NATSTestServer) -> NATSClient {
+private func makeClient(_ server: NATSTestServer, drainTimeout: TimeInterval = 5) -> NATSClient {
     NATSClient(configuration: .init(
         url: server.clientURL.absoluteString,
-        auth: .userPassword(user: NATSTestServer.user, password: NATSTestServer.password)
+        auth: .userPassword(user: NATSTestServer.user, password: NATSTestServer.password),
+        drainTimeout: drainTimeout
     ))
 }
 

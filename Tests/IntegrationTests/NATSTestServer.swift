@@ -63,6 +63,36 @@ actor NATSTestServer {
         }
     }
 
+    func withPausedBroker(
+        isolation: isolated (any Actor)? = #isolation,
+        _ body: () async throws -> Void
+    ) async throws {
+        let process = try await runningProcess()
+        let pid = process.processIdentifier
+        guard kill(pid, SIGSTOP) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer {
+            if process.isRunning { _ = kill(pid, SIGCONT) }
+        }
+
+        try await waitFor("pause the NATS broker") {
+            // Observe the stop without collecting the exit status owned by Foundation's Process.
+            var signal = siginfo_t()
+            guard waitid(P_PID, id_t(pid), &signal, WSTOPPED | WNOHANG) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            return signal.si_code == CLD_STOPPED
+        }
+
+        try await body()
+    }
+
+    private func runningProcess() throws -> Process {
+        guard let broker else { throw IntegrationTestError.serverNotRunning }
+        return broker.process
+    }
+
     private static func launch(port: Int = -1, authorization: Authorization) async throws -> Broker {
         let fileManager = FileManager.default
         let directory = fileManager.temporaryDirectory.appendingPathComponent("nats-test-\(UUID())")
