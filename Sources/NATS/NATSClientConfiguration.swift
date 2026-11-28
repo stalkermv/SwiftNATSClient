@@ -17,6 +17,8 @@ public enum NATSAuthMode: Sendable, Equatable {
 
 public struct NATSClientConfiguration: Sendable {
     public let url: String
+    /// Additional servers to try after the primary URL.
+    public let fallbackServers: [String]
     public let reconnect: Bool
     /// Maximum reconnect count. When reconnect is enabled, `run()` rejects counts outside the native 32-bit range.
     public let maxReconnects: Int
@@ -26,12 +28,14 @@ public struct NATSClientConfiguration: Sendable {
     
     public init(
         url: String = "nats://localhost:4222",
+        fallbackServers: [String] = [],
         reconnect: Bool = true,
         maxReconnects: Int = 10,
         reconnectWait: TimeInterval = 2.0,
         auth: NATSAuthMode = .none
     ) {
         self.url = url
+        self.fallbackServers = fallbackServers
         self.reconnect = reconnect
         self.maxReconnects = maxReconnects
         self.reconnectWait = reconnectWait

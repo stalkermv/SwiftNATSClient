@@ -19,7 +19,11 @@ final class NativeConnection: @unchecked Sendable {
         try await connectQueue.submit {
             Result {
                 let options = NATSOptionsHandle()
-                options.setURL(configuration.url)
+                if configuration.fallbackServers.isEmpty {
+                    options.setURL(configuration.url)
+                } else {
+                    try options.setServerPool([configuration.url] + configuration.fallbackServers)
+                }
                 options.setAllowReconnect(configuration.reconnect)
                 if configuration.reconnect {
                     try options.setMaxReconnects(configuration.maxReconnects)
