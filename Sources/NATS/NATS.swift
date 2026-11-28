@@ -14,16 +14,21 @@ public final class NATSClient: Service, Sendable {
 
     /// Runs the client until graceful shutdown or cancellation.
     public func run() async throws {
-        let (stop, signalStop) = AsyncStream<Void>.makeStream()
-        let finish: @Sendable () -> Void = { signalStop.finish() }
+        let (stop, signalStop) = AsyncStream<ShutdownMode>.makeStream(bufferingPolicy: .bufferingNewest(1))
         try await withGracefulShutdownHandler(operation: {
             try await withTaskCancellationHandler(operation: {
                 try await lifecycle.run(until: stop)
-            }, onCancel: finish)
-        }, onGracefulShutdown: finish)
+            }, onCancel: {
+                signalStop.yield(.immediate)
+                signalStop.finish()
+            })
+        }, onGracefulShutdown: {
+            signalStop.yield(.graceful)
+            signalStop.finish()
+        })
     }
 
-    /// Triggers graceful shutdown and waits until the connection is closed.
+    /// Attempts to drain until the configured deadline and waits for the connection to close.
     public func triggerGracefulShutdown() async {
         await lifecycle.shutdown()
     }
@@ -87,5 +92,10 @@ public final class NATSClient: Service, Sendable {
 
     public var connectionState: ClientState {
         get async { await lifecycle.connectionState }
+    }
+
+    enum ShutdownMode: Sendable {
+        case graceful
+        case immediate
     }
 }

@@ -54,6 +54,17 @@ public final class NATSConnectionHandle {
     public func close() {
         if let ptr = ptr { natsConnection_Close(ptr) }
     }
+
+    /// Starts asynchronous native drain of subscriptions and pending publishes.
+    package func startDrain(timeout: Int64) throws {
+        let status = natsConnection_DrainTimeout(ptr, timeout)
+        guard status == NATS_OK || status == NATS_CONNECTION_CLOSED else {
+            let error = String(cString: natsStatus_GetText(status))
+            throw NATSError.connectionFailed("Could not start draining the connection (\(error))")
+        }
+    }
+
+    package var isClosed: Bool { natsConnection_IsClosed(ptr) }
     
     /// Checks if the connection is currently connected.
     public var isConnected: Bool {

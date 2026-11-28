@@ -10,13 +10,20 @@ final class NativeConnection: @unchecked Sendable {
     private static let requestQueue = DispatchQueue(label: "SwiftNATSClient.request", attributes: .concurrent)
     private let controlQueue = DispatchQueue(label: "SwiftNATSClient.connection")
     private let handle: NATSConnectionHandle
+    private let drainTimeout: Int64
 
-    private init(_ handle: NATSConnectionHandle) {
+    private init(_ handle: NATSConnectionHandle, drainTimeout: Int64) {
         self.handle = handle
+        self.drainTimeout = drainTimeout
     }
 
     static func connect(configuration: NATSClientConfiguration) async throws -> NativeConnection {
-        try await connectQueue.submit {
+        let seconds = configuration.drainTimeout
+        guard seconds > 0, let milliseconds = Int32(exactly: (seconds * 1_000).rounded(.up)) else {
+            throw NATSError.connectionFailed("Drain timeout must be finite, positive, and fit in Int32 milliseconds")
+        }
+
+        return try await connectQueue.submit {
             Result {
                 let options = NATSOptionsHandle()
                 if configuration.fallbackServers.isEmpty {
@@ -45,13 +52,30 @@ final class NativeConnection: @unchecked Sendable {
 
                 let handle = NATSConnectionHandle()
                 try handle.connect(options: options)
-                return NativeConnection(handle)
+                return NativeConnection(handle, drainTimeout: Int64(milliseconds))
             }
         }.get()
     }
 
     func close() async {
         await controlQueue.submit { self.handle.close() }
+    }
+
+    func drain() async throws {
+        try Task.checkCancellation()
+        let clock = ContinuousClock()
+        let deadline = clock.now + .milliseconds(drainTimeout)
+        try await controlQueue.submit {
+            Result { try self.handle.startDrain(timeout: self.drainTimeout) }
+        }.get()
+
+        // The native call starts a background drain. Polling uses the existing
+        // connection handle for ownership and runs only during shutdown.
+        while await controlQueue.submit({ self.handle.isClosed }) == false {
+            let now = clock.now
+            guard now < deadline else { throw NATSError.connectionFailed("Timed out draining the connection") }
+            try await clock.sleep(until: min(deadline, now + .milliseconds(10)))
+        }
     }
 
     func publish(subject: String, data: Data) async throws {

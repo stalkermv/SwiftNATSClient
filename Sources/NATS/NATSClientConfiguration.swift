@@ -25,6 +25,8 @@ public struct NATSClientConfiguration: Sendable {
     /// Delay in seconds between reconnect attempts. When reconnect is enabled, `run()` rejects invalid delays.
     public let reconnectWait: TimeInterval
     public let auth: NATSAuthMode
+    /// Graceful drain deadline in seconds. It must be positive and fit in Int32 milliseconds.
+    public let drainTimeout: TimeInterval
     
     public init(
         url: String = "nats://localhost:4222",
@@ -32,7 +34,8 @@ public struct NATSClientConfiguration: Sendable {
         reconnect: Bool = true,
         maxReconnects: Int = 10,
         reconnectWait: TimeInterval = 2.0,
-        auth: NATSAuthMode = .none
+        auth: NATSAuthMode = .none,
+        drainTimeout: TimeInterval = 5.0
     ) {
         self.url = url
         self.fallbackServers = fallbackServers
@@ -40,5 +43,6 @@ public struct NATSClientConfiguration: Sendable {
         self.maxReconnects = maxReconnects
         self.reconnectWait = reconnectWait
         self.auth = auth
+        self.drainTimeout = drainTimeout
     }
 }
