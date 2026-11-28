@@ -98,6 +98,10 @@ let config = NATSClientConfiguration(
 
 After publishing, call `try await client.flush()` when you need the broker to confirm it processed the queued protocol commands.
 
+### Graceful shutdown
+
+`shutdown()` and ServiceLifecycle graceful shutdown drain the native connection before closing it. Active subscriptions can receive pending messages during drain. Set `drainTimeout` in seconds to change the default five-second deadline. The client closes the connection if drain times out. Cancelling the task running `run()` closes the connection immediately.
+
 ## CNATS
 
 This package depends on [the `nats.c` library](https://github.com/nats-io/nats.c), included as a submodule.
