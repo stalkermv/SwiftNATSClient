@@ -15,6 +15,26 @@ struct IntegrationTests {
     }
 
     @Test
+    func testTokenAuthentication() async throws {
+        let token = UUID().uuidString
+        try await NATSTestServer.withRunningServer(authorization: .token(token)) { server in
+            let rejected = NATSClient(configuration: .init(url: server.clientURL.absoluteString, auth: .token("wrong")))
+            await #expect(throws: NATSError.self) {
+                try await withDeadline("reject an invalid NATS token") { try await rejected.run() }
+            }
+
+            let client = NATSClient(configuration: .init(url: server.clientURL.absoluteString, auth: .token(token)))
+            try await withThrowingTaskGroup(of: Void.self) { tasks in
+                tasks.addTask { try await client.run() }
+                try await client.waitUntilConnected()
+                await client.shutdown()
+                try await tasks.waitForAll()
+            }
+            #expect(await client.connectionState == .closed)
+        }
+    }
+
+    @Test
     func testNATSClientPublishSubscribe() async throws {
         try await withClient { client, server in
             let subject = "test.natsclient.pubsub.\(UUID().uuidString)"

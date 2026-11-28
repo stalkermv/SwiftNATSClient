@@ -15,6 +15,7 @@ actor NATSTestServer {
     enum Authorization: Sendable {
         case userPassword
         case anonymous
+        case token(String)
         case nkey(String)
     }
 
@@ -120,6 +121,8 @@ actor NATSTestServer {
             arguments += ["--user", user, "--pass", password]
         case .anonymous:
             break
+        case .token(let token):
+            arguments += ["--auth", token]
         case .nkey(let publicIdentifier):
             let config = directory.appendingPathComponent("nats.conf")
             let encodedIdentifier = String(decoding: try JSONEncoder().encode(publicIdentifier), as: UTF8.self)
