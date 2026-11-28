@@ -85,6 +85,25 @@ let config = NATSClientConfiguration(auth: .jwtCredsFile(file: "/path/to/user.cr
 
 For a standalone NKey user seed, use `.nkey(seed:)`.
 
+### Request, reply, and headers
+
+Supply `[String: [String]]` headers when publishing or requesting. Incoming messages expose their headers and the optional `replyTo` subject. A responder can use that subject through `respond(to:data:headers:)`.
+
+```swift
+let reply = try await client.request(
+    subject: "service.echo",
+    data: Data("hello".utf8),
+    headers: ["Trace-ID": ["example"]],
+    timeout: 2
+)
+
+for await request in client.subscribe(subject: "service.echo") {
+    try await client.respond(to: request, data: request.data, headers: request.headers)
+}
+```
+
+`NATSRequestError.noResponders` indicates that the server found no subscriber for the request. `NATSRequestError.timeout` means no reply arrived before the deadline.
+
 ### Server failover
 
 Set `fallbackServers` to supply alternate servers. The client tries the primary URL first, followed by the configured fallbacks. With reconnect enabled, it restores existing subscriptions when it connects to another server.
