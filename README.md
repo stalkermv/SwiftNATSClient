@@ -125,6 +125,8 @@ let config = NATSClientConfiguration(
 
 After publishing, call `try await client.flush()` when you need the broker to confirm it processed the queued protocol commands.
 
+### Confirmed subscriptions and queue groups
+
 For a subscription that must be ready before it returns, use the bounded async API. It waits for the broker to process `SUB` (or queue `SUB`) and buffers up to the configured number of messages. If the consumer falls behind and the buffer fills, iteration throws `NATSSubscriptionError.slowConsumer` after buffered messages are delivered.
 
 ```swift

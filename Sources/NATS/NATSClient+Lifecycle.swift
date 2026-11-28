@@ -247,12 +247,6 @@ extension NATSClient {
                 }
 
                 subscriptions[id] = .registered(subscription)
-                guard case .connected(let currentGeneration, _) = phase,
-                      currentGeneration == generation,
-                      subscriptions[id] != nil,
-                      SubscriptionRegistry.shared.contains(id) else {
-                    throw NATSError.connectionFailed("Client closed while subscribing")
-                }
                 if let failure = deliveryState.failure { throw failure }
 
                 let flushResult = await connection.flush(timeout: readinessTimeout)
